@@ -19,5 +19,5 @@ externalSecrets:
 n8n:
   main:
     editorBaseUrl: https://n8n.home.arpa
-  webhook:
-    url: https://n8n.home.arpa/
+    extraEnvVars:
+      N8N_WEBHOOK_URL: https://n8n.home.arpa/

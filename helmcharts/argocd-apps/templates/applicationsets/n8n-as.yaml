@@ -84,4 +84,17 @@ spec:
           kind: Service
           jqPathExpressions:
             - .metadata.annotations
+        # External task runners: the upstream chart mints random main/worker auth tokens on
+        # every render (no existingSecret option). Keep the first-synced Secret, and the pod
+        # template's checksum of it -- otherwise every sync rewrites the token and restarts n8n.
+        - group: ""
+          kind: Secret
+          name: local-n8n-task-runners-secret
+          jqPathExpressions:
+            - .data
+        - group: apps
+          kind: Deployment
+          name: local-n8n
+          jqPathExpressions:
+            - '.spec.template.metadata.annotations["checksum/secret"]'
       revisionHistoryLimit: 3

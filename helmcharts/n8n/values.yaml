@@ -28,6 +28,22 @@ n8n:
   db:
     type: sqlite
 
+  binaryData:
+    mode: filesystem
+    availableModes:
+      - filesystem
+
+  taskRunners:
+    mode: external
+    external:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 200m
+          memory: 512Mi
+
   main:
     editorBaseUrl: ""
     resources:
@@ -44,9 +60,9 @@ n8n:
       size: 5Gi
     extraEnvVars:
       N8N_PROXY_HOPS: "1"
-
-  webhook:
-    url: ""
+      N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
+      N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES: "2147483648"
+      N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
 
   serviceMonitor:
     enabled: false

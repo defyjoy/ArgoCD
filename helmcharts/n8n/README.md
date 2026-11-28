@@ -10,6 +10,9 @@ Fair-code workflow automation. Wrapper around the upstream
 - **Namespace:** `n8n`, PodSecurity `restricted`. The upstream chart already ships pod- and
   container-level `securityContext` that satisfy it.
 - **URL:** `https://n8n.workquark.org`, public, through hub's Cloudflare Tunnel.
+- **Topology:** queue mode. One main pod (editor, triggers), two workers (run executions),
+  two webhook pods (production webhooks and forms), a bundled Redis for the job queue, and the
+  shared Patroni Postgres on Proxmox (`192.168.1.120`, see `proxmox-talos/docs/postgresql/`).
 
 Upstream values nest under the `n8n:` key. Wrapper-owned values (`domain`, `httpRoute`,
 `externalSecrets`) live at the top level. The upstream schema rejects unknown keys, so there is
@@ -55,6 +58,73 @@ bao kv put kv/hub/n8n encryption-key="$(openssl rand -hex 32)"
 **Never rotate this value after workflows hold credentials.** Every saved credential is
 encrypted with it. n8n also writes the key into `/home/node/.n8n/config` on the PVC and refuses
 to start if the env value doesn't match it.
+
+### Database and Redis connection details come from Vault
+
+```yaml
+externalSecrets:
+  database:
+    envTargetName: n8n-db-env
+    credentialsTargetName: n8n-db-credentials
+
+n8n:
+  externalPostgresql:
+    host: ""
+    port: 0
+    database: ""
+    username: n8n
+    existingSecret: n8n-db-credentials
+    existingSecretPasswordKey: postgres-password
+  externalRedis:
+    existingSecret: n8n-db-credentials
+    existingPasswordKey: redis-password
+  main:
+    extraSecretNamesForEnvFrom:
+      - n8n-db-env
+```
+
+`templates/database-externalsecret.yaml` builds two Secrets from the same `kv/hub/n8n` object,
+one named property per entry (`spec.data`, never `dataFrom`):
+
+| Secret | Keys | Consumed as |
+|---|---|---|
+| `n8n-db-env` | `DB_POSTGRESDB_HOST`, `DB_POSTGRESDB_PORT`, `DB_POSTGRESDB_DATABASE` ← `postgres-host`, `postgres-port`, `postgres-database` | `envFrom` on main, worker and webhook |
+| `n8n-db-credentials` | `postgres-password`, `redis-password` | the chart's `existingSecret` refs, and Redis's own `auth.existingSecret` |
+
+The connection target lives in Vault, not in a values file, so the chart values are deliberately
+empty or `0`. The upstream chart **always** writes `DB_POSTGRESDB_HOST`/`PORT`/`DATABASE` into
+its `database-configmap`, even when empty, but every pod lists `extraSecretNamesForEnvFrom`
+after that ConfigMap, and with duplicate `envFrom` keys Kubernetes keeps the last source. The
+chart never renders those three as a literal `env` entry, which would beat `envFrom`. The
+username *is* rendered as a literal `env`, so it cannot come from Vault and stays a chart value.
+A missing Secret leaves the pods in `CreateContainerConfigError`, not on an empty host.
+
+The port is `0` rather than `""` because the upstream schema wants an integer.
+
+Seed or check the six fields (always `patch`; `put` replaces the object and drops
+`encryption-key`):
+
+```bash
+bao kv patch kv/hub/n8n postgres-host=192.168.1.120 postgres-port=5432 postgres-database=n8n
+bao kv patch kv/hub/n8n redis-password="$(openssl rand -hex 24)"
+```
+
+The Postgres role is created on the Patroni leader, with the password read straight from Vault
+so the two copies cannot drift. A shell-quoted password with `$` or `!` in it produced
+`password authentication failed` on the first attempt:
+
+```bash
+PW=$(bao kv get -field=postgres-password kv/hub/n8n)
+psql "host=192.168.1.120 user=postgres sslmode=require" -v pw="$PW" <<'SQL'
+SELECT 'CREATE ROLE n8n LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='n8n')\gexec
+ALTER ROLE n8n WITH LOGIN PASSWORD :'pw';
+SELECT 'CREATE DATABASE n8n OWNER n8n' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname='n8n')\gexec
+SQL
+```
+
+Patroni's `pg_hba` already admits `192.168.0.0/16` (hub's nodes are `192.168.6.x`). TLS uses the
+snakeoil certificate, hence `db.postgresdb.ssl.enabled: true` plus
+`DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"`, the equivalent of `sslmode=require`.
 
 ### Public exposure: Cloudflare Tunnel → cilium-gateway → n8n
 
@@ -106,7 +176,25 @@ cloudflared:
 > Cloudflare routes to it return 404 intermittently while every pod looks healthy.
 
 The upstream chart only knows `Ingress`, so the route is a wrapper template
-(`templates/httproute.yaml`) that points at the chart's Service on port 5678. The template
+(`templates/httproute.yaml`) that points at the chart's Service on port 5678.
+
+In queue mode the chart sets `N8N_DISABLE_PRODUCTION_MAIN_PROCESS=true`, so the main pod stops
+serving production webhooks. The route therefore sends these prefixes to `local-n8n-webhook`
+and everything else (editor, REST, `/webhook-test`, `/form-test`) to main:
+
+```yaml
+httpRoute:
+  webhookPaths:
+    - /webhook
+    - /webhook-waiting
+    - /form
+    - /form-waiting
+    - /mcp
+```
+
+The list mirrors what n8n 2.41's `abstract-server.js` registers when production webhooks are
+enabled. Gateway API `PathPrefix` matches whole path segments, so `/webhook` does not catch
+`/webhook-test`. The webhook rule is only rendered when `n8n.webhook.mode` is `queue`. The template
 recomputes the upstream `n8n.fullname` logic: when the release name already contains `n8n`
 (it is `local-n8n` on hub), the Service is just the release name, not `<release>-n8n`. The first
 version hard-coded `<release>-n8n`, and the route failed with `BackendNotFound`. The base
@@ -127,7 +215,19 @@ n8n:
     extraEnvVars:
       N8N_PROXY_HOPS: "1"
       N8N_WEBHOOK_URL: https://n8n.workquark.org/
+  worker:
+    extraEnvVars:
+      N8N_WEBHOOK_URL: https://n8n.workquark.org/
+  webhook:
+    extraEnvVars:
+      N8N_WEBHOOK_URL: https://n8n.workquark.org/
 ```
+
+**Every env var is repeated under `main`, `worker` and `webhook`.** The upstream templates use
+`default .Values.extraEnvVars .Values.<role>.extraEnvVars`, so a role's map *replaces* the
+top-level one instead of merging with it, and the top-level key is deprecated anyway. A setting
+added to only one role silently misses the others. Workers execute the nodes, so execution and
+node settings matter most there.
 
 Without a webhook base URL, n8n shows webhook and OAuth callback URLs as
 `http://localhost:5678/`, which no external caller can reach. It is set as `N8N_WEBHOOK_URL`
@@ -138,31 +238,70 @@ makes n8n trust the `X-Forwarded-*` headers from the proxy in front of it. Cloud
 nothing by itself, so always use `https://`. n8n's session cookie is `Secure`, and over plain
 HTTP the login loops.
 
-### Storage: SQLite on Longhorn, single replica, `Recreate`
+### Queue mode: Postgres, Redis, workers and webhook pods
 
 ```yaml
 n8n:
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   db:
-    type: sqlite
+    type: postgresdb
+  redis:
+    enabled: true
+    architecture: standalone
+    image:
+      repository: bitnamilegacy/redis
+      tag: 8.2.1-debian-12-r0
+    master:
+      persistence:
+        enabled: false
   main:
+    forceToUseStatefulset: true
     persistence:
       enabled: true
       storageClass: longhorn
       accessMode: ReadWriteOnce
-      size: 5Gi
+      size: 1Gi
+  worker:
+    mode: queue
+    count: 2
+  webhook:
+    mode: queue
+    count: 2
+    mcp:
+      enabled: false
 ```
 
-Workflows, executions and credentials are all in `/home/node/.n8n/database.sqlite` on this PVC.
-The upstream default `RollingUpdate` (25% surge) would start a second pod during every rollout.
-That pod either hangs on the RWO Longhorn attach from another node, or opens the same SQLite file
-from two processes. `Recreate` stops the old pod first. The PVC carries upstream's
-`helm.sh/resource-policy: keep`, so deleting the Application does not delete the data.
+n8n used to run as one pod on SQLite, which cannot scale: the database file sat on an RWO
+Longhorn PVC, and a second pod would either hang on the attach or open the same SQLite file from
+two processes. Two copies of the *main* process are an Enterprise feature (multi-main), so the
+free way to scale is queue mode: main enqueues executions in Redis, and workers run them.
 
-Moving to Postgres later means setting `db.type: postgresdb` plus an `externalPostgresql`
-block whose password comes from Vault. The data does not migrate by itself; use
-`n8n export:workflow` / `export:credentials` first.
+**Rollouts start new pods before removing old ones, except for main.** The upstream chart has a
+single `strategy` shared by every Deployment. Workers and webhook pods are stateless and safe to
+surge, so it is `maxSurge: 1, maxUnavailable: 0`. Main must not overlap with itself: two mains
+both activate schedule and polling triggers (the Gmail trigger, for example), so every trigger
+would fire twice during a rollout. `forceToUseStatefulset: true` takes main out of the shared
+Deployment strategy. A one-replica StatefulSet's `RollingUpdate` deletes the old pod before it
+starts the new one, which gives `Recreate` semantics, and its `volumeClaimTemplates` keep the
+RWO volume attached to one pod. Expect a few seconds of editor downtime per rollout; production
+webhooks keep being served by the webhook pods.
+
+Main's 1Gi volume (`node-modules-local-n8n-0`) only holds `/home/node/.n8n`: the key check
+file, event logs, and community nodes installed from the UI. Workflows, credentials, executions
+and binary data are all in Postgres.
+
+**Redis is the queue, not a store.** Persistence is off: a Redis restart drops jobs that are
+queued or running at that moment. Their executions stay in Postgres and show as failed or crashed.
+The image is pinned because the n8n chart only overrides the repository and leaves the subchart
+on `latest`. `bitnamilegacy/redis` was frozen in August 2025 and receives no security updates, so
+replacing it with an external Valkey (`externalRedis.host`) is an open follow-up.
+
+The MCP webhook Deployment is on by default upstream. It is disabled because nothing here uses
+MCP triggers, and it would need the same env and Secret wiring as the other roles.
 
 ### Settings pinned ahead of n8n deprecations
 
@@ -171,12 +310,11 @@ upgrade cannot change behaviour silently.
 
 ```yaml
 n8n:
-  binaryData:
-    mode: filesystem
   taskRunners:
     mode: external
   main:
     extraEnvVars:
+      N8N_DEFAULT_BINARY_DATA_MODE: database
       N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
       N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES: "2147483648"
       N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
@@ -184,8 +322,8 @@ n8n:
 
 | Setting | Why |
 |---|---|
-| `binaryData.mode: filesystem` | In-memory (`default`) mode is being removed. Files go to n8n's default path `/home/node/.n8n/binaryData`, which is on the Longhorn PVC. They count against its 5Gi, and execution pruning cleans them up. `availableModes` is deliberately left unset: it renders `N8N_AVAILABLE_BINARY_DATA_MODES`, which n8n 2.41 flags as deprecated and no longer needed. |
-| `taskRunners.mode: external` | `internal` mode is deprecated. The chart adds an `n8nio/runners` sidecar (same tag as n8n) that runs Code-node JS/Python in its own process, talking to the main container over localhost. |
+| `N8N_DEFAULT_BINARY_DATA_MODE: database` | In-memory (`default`) mode is being removed, and `filesystem` does not work across pods: a worker would write a file the main pod cannot read. n8n 2.41 itself defaults to `database` in queue mode (`binary-data.config.js`, 512 MiB per-file cap), storing files in Postgres. It is set explicitly as a role `extraEnvVars` entry because the upstream schema only allows `default`/`filesystem`/`s3` for `binaryData.mode`. That value stays `filesystem` and is overridden, since a literal `env` beats the `binary-data-configmap`. `availableModes` stays unset: it renders `N8N_AVAILABLE_BINARY_DATA_MODES`, which n8n 2.41 flags as deprecated. |
+| `taskRunners.mode: external` | `internal` mode is deprecated. The chart adds an `n8nio/runners` sidecar (same tag as n8n) to each worker pod. It runs Code-node JS/Python in its own process, talking to the worker container over localhost. Main has no sidecar in queue mode, because manual executions are offloaded to workers too (`OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS`). |
 | `N8N_UNVERIFIED_PACKAGES_ENABLED: "true"` | The default is changing to `false`. `true` keeps the current behaviour of installing any community node from the UI. Set it to `"false"` to allow only verified packages. |
 | compression limits | The defaults are dropping to 256 MiB and 1000 zip entries. These keep today's values (2 GiB and 5000). |
 
@@ -193,24 +331,27 @@ n8n:
 tokens in `local-n8n-task-runners-secret` with a random value on every render, and it offers no
 `existingSecret` option. It also stamps a `checksum/secret` annotation on the pod template. Left
 alone, every Argo CD sync would rewrite the token and restart n8n. `n8n-as.yaml` therefore
-ignores that Secret's `.data` and the Deployment's `checksum/secret` annotation. With
+ignores that Secret's `.data` and the `checksum/secret` annotation on the two workloads that
+carry it, the `local-n8n` StatefulSet and the `local-n8n-worker` Deployment. Add any new
+workload that gains the annotation, or it restarts on every sync. With
 `RespectIgnoreDifferences=true`, the first-synced token stays in place. The token only
-authenticates the sidecar to the main container inside one pod. If the Secret is ever deleted,
+authenticates the sidecar to its n8n container inside one pod. If the Secret is ever deleted,
 the next sync mints a new token and the pod picks it up on its next restart.
 
 ### Execution progress is saved after every node
 
 ```yaml
 n8n:
-  main:
+  worker:
     extraEnvVars:
       EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
 ```
 
 By default n8n writes execution data only when a run finishes. With this on, it saves after
-every node, so an execution interrupted by a crash or a pod restart (the `Recreate` strategy
-kills the old pod during every rollout) still shows how far it got and each node's output.
-The cost is one SQLite write per node per execution, which is negligible at this workload.
+every node, so an execution interrupted by a crash, a worker restart or a Redis restart still
+shows how far it got and each node's output. The setting matters on workers, which run the
+executions. It is set on every role (see *Public URLs*). The cost is one Postgres write per
+node per execution, which is negligible at this workload.
 
 ### Resources
 
@@ -222,7 +363,25 @@ n8n:
       limits:   { cpu: 500m, memory: 1Gi }
 ```
 
-The runner sidecar has its own budget (`taskRunners.external.resources`: 100m/256Mi requests,
+```yaml
+n8n:
+  worker:
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits:   { cpu: 500m, memory: 1Gi }
+  webhook:
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { cpu: 200m, memory: 512Mi }
+  redis:
+    master:
+      resources:
+        requests: { cpu: 50m, memory: 64Mi }
+        limits:   { cpu: 100m, memory: 128Mi }
+```
+
+Workers get main's old budget because they now do the work. Webhook pods only receive requests
+and enqueue them. The runner sidecar has its own budget (`taskRunners.external.resources`: 100m/256Mi requests,
 200m/512Mi limits), below upstream's 2-CPU limit so it follows the 2× rule.
 
 These are first guesses that follow the 2× rule. There is no usage data yet, so resize them
@@ -233,3 +392,34 @@ against real VictoriaMetrics numbers once n8n has run some workflows. Large Code
 `serviceMonitor.enabled: false` for now. Enabling it is enough to get n8n scraped, because
 `victoria-metrics-operator` mirrors every `ServiceMonitor`. That needs the
 `monitoring.coreos.com` CRDs to exist on hub.
+
+## Migrating from SQLite (one-off, 2026-11)
+
+`export:entities` / `import:entities` (n8n 2.41) copy the whole database, including the owner
+account, projects, workflows, credentials (still encrypted, so the same `encryption-key` is
+required), tags and variables. Execution history is skipped by default.
+
+1. **Before merging**, export from the old SQLite pod and keep a copy off-cluster. The old
+   `local-n8n-main-persistence` PVC is pruned by the sync and its Longhorn reclaim policy is
+   `Delete`:
+   ```bash
+   kubectl exec -n n8n deploy/local-n8n -c n8n-main -- n8n export:entities --outputDir=/home/node/.n8n/export
+   P=$(kubectl get pod -n n8n -l app.kubernetes.io/name=n8n -o jsonpath='{.items[0].metadata.name}')
+   kubectl cp -n n8n -c n8n-main "$P":/home/node/.n8n ./n8n-sqlite-backup
+   ls ./n8n-sqlite-backup/export
+   ```
+2. **Merge**, then go straight to step 3. Until the import runs, the public editor shows n8n's
+   "set up owner account" page on an empty database. `--truncateTables` removes anything
+   created there in the meantime. Argo CD creates the queue-mode workloads against the empty `n8n` database (n8n
+   runs its migrations on first start), then prunes the old Deployment and PVC (`PruneLast`).
+3. **Import** into the new main pod, then restart everything so no process keeps cached state:
+   ```bash
+   kubectl cp -n n8n -c n8n-main ./n8n-sqlite-backup/export local-n8n-0:/home/node/.n8n/export
+   kubectl exec -n n8n local-n8n-0 -c n8n-main -- n8n import:entities --inputDir=/home/node/.n8n/export --truncateTables
+   kubectl rollout restart -n n8n statefulset/local-n8n deploy/local-n8n-worker deploy/local-n8n-webhook
+   ```
+4. Log in with the old owner account, reactivate workflows if needed, and re-run each Google
+   OAuth credential's test.
+
+Rollback is `git revert` plus copying `n8n-sqlite-backup/database.sqlite` back into the
+recreated PVC.

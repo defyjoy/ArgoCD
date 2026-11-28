@@ -93,8 +93,13 @@ spec:
           jqPathExpressions:
             - .data
         - group: apps
-          kind: Deployment
+          kind: StatefulSet
           name: local-n8n
+          jqPathExpressions:
+            - '.spec.template.metadata.annotations["checksum/secret"]'
+        - group: apps
+          kind: Deployment
+          name: local-n8n-worker
           jqPathExpressions:
             - '.spec.template.metadata.annotations["checksum/secret"]'
       revisionHistoryLimit: 3

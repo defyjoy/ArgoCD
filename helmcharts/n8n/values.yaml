@@ -10,6 +10,12 @@ httpRoute:
       name: cilium-gateway
       namespace: cilium-gateway
       sectionName: http
+  webhookPaths:
+    - /webhook
+    - /webhook-waiting
+    - /form
+    - /form-waiting
+    - /mcp
 
 externalSecrets:
   enabled: true
@@ -17,17 +23,59 @@ externalSecrets:
   vaultPath: ""
   vaultProperty: encryption-key
   targetName: n8n-encryption-key
+  database:
+    envTargetName: n8n-db-env
+    credentialsTargetName: n8n-db-credentials
 
 n8n:
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
 
   existingEncryptionKeySecret: n8n-encryption-key
 
   timezone: Asia/Kolkata
 
   db:
-    type: sqlite
+    type: postgresdb
+    postgresdb:
+      ssl:
+        enabled: true
+
+  externalPostgresql:
+    host: ""
+    port: 0
+    database: ""
+    username: n8n
+    existingSecret: n8n-db-credentials
+    existingSecretPasswordKey: postgres-password
+
+  redis:
+    enabled: true
+    architecture: standalone
+    image:
+      repository: bitnamilegacy/redis
+      tag: 8.2.1-debian-12-r0
+    auth:
+      enabled: true
+      existingSecret: n8n-db-credentials
+      existingSecretPasswordKey: redis-password
+    master:
+      persistence:
+        enabled: false
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+
+  externalRedis:
+    existingSecret: n8n-db-credentials
+    existingPasswordKey: redis-password
 
   binaryData:
     mode: filesystem
@@ -44,6 +92,7 @@ n8n:
           memory: 512Mi
 
   main:
+    forceToUseStatefulset: true
     editorBaseUrl: ""
     resources:
       requests:
@@ -56,13 +105,61 @@ n8n:
       enabled: true
       storageClass: longhorn
       accessMode: ReadWriteOnce
-      size: 5Gi
+      size: 1Gi
+    extraSecretNamesForEnvFrom:
+      - n8n-db-env
     extraEnvVars:
       N8N_PROXY_HOPS: "1"
       EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
       N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
       N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES: "2147483648"
       N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
+      DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
+      N8N_DEFAULT_BINARY_DATA_MODE: database
+
+  worker:
+    mode: queue
+    count: 2
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: 500m
+        memory: 1Gi
+    extraSecretNamesForEnvFrom:
+      - n8n-db-env
+    extraEnvVars:
+      N8N_PROXY_HOPS: "1"
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
+      N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
+      N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES: "2147483648"
+      N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
+      DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
+      N8N_DEFAULT_BINARY_DATA_MODE: database
+
+  webhook:
+    mode: queue
+    count: 2
+    mcp:
+      enabled: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 200m
+        memory: 512Mi
+    extraSecretNamesForEnvFrom:
+      - n8n-db-env
+    extraEnvVars:
+      N8N_PROXY_HOPS: "1"
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
+      N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
+      N8N_COMPRESSION_NODE_MAX_DECOMPRESSED_SIZE_BYTES: "2147483648"
+      N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
+      DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
+      N8N_DEFAULT_BINARY_DATA_MODE: database
 
   serviceMonitor:
     enabled: false

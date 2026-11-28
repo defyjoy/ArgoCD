@@ -85,6 +85,11 @@ n8n:
       - n8n-db-env
 ```
 
+All three ExternalSecrets spell `refreshInterval: 1h0m0s`, not `1h`. The External Secrets
+controller rewrites the field to Go's canonical duration and takes field ownership of it. Argo
+CD then compares `1h` with `1h0m0s` and shows the ExternalSecret OutOfSync forever, even though
+it is `SecretSynced`.
+
 `templates/database-externalsecret.yaml` builds two Secrets from the same `kv/hub/n8n` object,
 one named property per entry (`spec.data`, never `dataFrom`):
 
@@ -402,8 +407,8 @@ n8n:
       limits:   { cpu: 500m, memory: 1Gi }
   webhook:
     resources:
-      requests: { cpu: 100m, memory: 256Mi }
-      limits:   { cpu: 200m, memory: 512Mi }
+      requests: { cpu: 250m, memory: 256Mi }
+      limits:   { cpu: 500m, memory: 512Mi }
 valkey:
   resources:
     requests: { cpu: 50m, memory: 64Mi }
@@ -414,7 +419,35 @@ valkey:
 ```
 
 Workers get main's old budget because they now do the work. Webhook pods only receive requests
-and enqueue them. The runner sidecar has its own budget (`taskRunners.external.resources`: 100m/256Mi requests,
+and enqueue them, but they boot the full n8n process, which includes the database migration
+lock and instance registration.
+
+**Webhook pods were first sized at 100m/200m and never became Ready (2026-11-28).** n8n
+pinned the 200m limit during start-up, so `/healthz` missed the upstream 1-second probe timeout.
+The upstream startup probe is only `ps aux | grep n8n`. It passes as soon as the process exists,
+so liveness began immediately and killed each pod about 30 s in, before it ever listened.
+The fix is a CPU budget matching workers, plus real HTTP probes:
+
+```yaml
+n8n:
+  webhook:
+    startupProbe:
+      exec: null
+      httpGet: { path: /healthz, port: http }
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 36
+    livenessProbe:
+      httpGet: { path: /healthz, port: http }
+      timeoutSeconds: 5
+    readinessProbe:
+      httpGet: { path: /healthz/readiness, port: http }
+      timeoutSeconds: 5
+```
+
+`exec: null` matters. Helm merges maps, so without it the probe has both the upstream `exec`
+and `httpGet`, which the API server rejects (`may not specify more than 1 handler type`). The
+startup probe allows 10 s + 36 × 5 s = 190 s to boot. The runner sidecar has its own budget (`taskRunners.external.resources`: 100m/256Mi requests,
 200m/512Mi limits), below upstream's 2-CPU limit so it follows the 2× rule.
 
 These are first guesses that follow the 2× rule. There is no usage data yet, so resize them

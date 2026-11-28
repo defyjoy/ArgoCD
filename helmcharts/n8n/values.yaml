@@ -154,11 +154,29 @@ n8n:
       enabled: false
     resources:
       requests:
-        cpu: 100m
+        cpu: 250m
         memory: 256Mi
       limits:
-        cpu: 200m
+        cpu: 500m
         memory: 512Mi
+    startupProbe:
+      exec: null
+      httpGet:
+        path: /healthz
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 36
+    livenessProbe:
+      httpGet:
+        path: /healthz
+        port: http
+      timeoutSeconds: 5
+    readinessProbe:
+      httpGet:
+        path: /healthz/readiness
+        port: http
+      timeoutSeconds: 5
     extraSecretNamesForEnvFrom:
       - n8n-db-env
     extraEnvVars:

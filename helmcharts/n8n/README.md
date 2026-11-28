@@ -64,7 +64,10 @@ httpRoute:
 ```
 
 The upstream chart only knows `Ingress`, so the route is a wrapper template
-(`templates/httproute.yaml`) that points at the `<release>-n8n` Service on port 5678. The base
+(`templates/httproute.yaml`) that points at the chart's Service on port 5678. The template
+recomputes the upstream `n8n.fullname` logic: when the release name already contains `n8n`
+(it is `local-n8n` on hub), the Service is just the release name, not `<release>-n8n`. The first
+version hard-coded `<release>-n8n`, and the route failed with `BackendNotFound` on both listeners. The base
 `hostnames: []` is deliberately empty and the template `required`s it, so a missing overlay
 fails loudly instead of creating a route that matches nothing. The hostname and both listeners
 live in `values/hub.yaml`. Hub's `https` listener terminates the self-signed `*.home.arpa`

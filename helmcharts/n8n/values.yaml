@@ -1,0 +1,52 @@
+domain: home.arpa
+
+httpRoute:
+  enabled: true
+  hostnames: []
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: cilium-gateway
+      namespace: cilium-gateway
+      sectionName: http
+
+externalSecrets:
+  enabled: true
+  secretStore: vault-secretstore
+  vaultPath: ""
+  vaultProperty: encryption-key
+  targetName: n8n-encryption-key
+
+n8n:
+  strategy:
+    type: Recreate
+
+  existingEncryptionKeySecret: n8n-encryption-key
+
+  timezone: Asia/Kolkata
+
+  db:
+    type: sqlite
+
+  main:
+    editorBaseUrl: ""
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: 500m
+        memory: 1Gi
+    persistence:
+      enabled: true
+      storageClass: longhorn
+      accessMode: ReadWriteOnce
+      size: 5Gi
+    extraEnvVars:
+      N8N_PROXY_HOPS: "1"
+
+  webhook:
+    url: ""
+
+  serviceMonitor:
+    enabled: false

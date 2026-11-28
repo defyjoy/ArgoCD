@@ -1,0 +1,140 @@
+# n8n
+
+Fair-code workflow automation. Wrapper around the upstream
+[community-charts n8n chart](https://artifacthub.io/packages/helm/community-charts/n8n)
+(`1.24.43`, image `n8nio/n8n:2.41.6`).
+
+- **Cluster:** `hub` only, gated on the `n8n: "true"` label in
+  `helmcharts/argocd/templates/cluster/hub-cluster-secret.yaml`
+  (ApplicationSet: `helmcharts/argocd-apps/templates/applicationsets/n8n-as.yaml`).
+- **Namespace:** `n8n`, PodSecurity `restricted`. The upstream chart already ships pod- and
+  container-level `securityContext` that satisfy it.
+- **URL:** `https://n8n.home.arpa` (also answers on plain `http://`).
+
+Upstream values nest under the `n8n:` key. Wrapper-owned values (`domain`, `httpRoute`,
+`externalSecrets`) live at the top level. The upstream schema rejects unknown keys, so there is
+no `n8n.enabled` toggle and the dependency has no `condition:`.
+
+## Configuration
+
+### Encryption key comes from Vault, not from the chart
+
+```yaml
+externalSecrets:
+  enabled: true
+  secretStore: vault-secretstore
+  vaultProperty: encryption-key
+  targetName: n8n-encryption-key
+
+n8n:
+  existingEncryptionKeySecret: n8n-encryption-key
+```
+
+```yaml
+externalSecrets:
+  vaultPath: alarmify/hub/n8n
+```
+
+Left to itself, the upstream chart builds `N8N_ENCRYPTION_KEY` with Helm `lookup()` and falls
+back to a random hex value. **Argo CD does not run `lookup()`**, so every render would create a
+new key. `selfHeal` would then overwrite the Secret, and n8n could no longer decrypt any stored
+credential. Setting `existingEncryptionKeySecret` stops the chart from rendering that Secret.
+The key is delivered by `templates/encryption-key-externalsecret.yaml` instead.
+
+The pod mounts this Secret with `envFrom` and stays in `CreateContainerConfigError` until it
+exists. Seed the key once, before the first sync:
+
+```bash
+vault kv put kv/alarmify/hub/n8n encryption-key="$(openssl rand -hex 32)"
+```
+
+**Never rotate this value after workflows hold credentials.** Every saved credential is
+encrypted with it. n8n also writes the key into `/home/node/.n8n/config` on the PVC and refuses
+to start if the env value doesn't match it.
+
+### HTTPRoute
+
+```yaml
+httpRoute:
+  hostnames:
+    - n8n.home.arpa
+  parentRefs:
+    - { name: cilium-gateway, namespace: cilium-gateway, sectionName: http }
+    - { name: cilium-gateway, namespace: cilium-gateway, sectionName: https }
+```
+
+The upstream chart only knows `Ingress`, so the route is a wrapper template
+(`templates/httproute.yaml`) that points at the `<release>-n8n` Service on port 5678. The base
+`hostnames: []` is deliberately empty and the template `required`s it, so a missing overlay
+fails loudly instead of creating a route that matches nothing. The hostname and both listeners
+live in `values/hub.yaml`. Hub's `https` listener terminates the self-signed `*.home.arpa`
+certificate from `helmcharts/cilium-gateway`. `backendRefs` spells out `group`, `kind` and
+`weight` so that the API server's defaults don't show up as Argo CD drift.
+
+Name resolution: in-cluster, `n8n.home.arpa` is pinned to the gateway's address `192.168.7.10`
+in `helmcharts/argocd/templates/kube-system/core-dns-cofigmap.yaml`. LAN clients need the same
+record on the LAN resolver (`192.168.1.100`).
+
+### Public URLs
+
+```yaml
+n8n:
+  main:
+    editorBaseUrl: https://n8n.home.arpa
+    extraEnvVars:
+      N8N_PROXY_HOPS: "1"
+  webhook:
+    url: https://n8n.home.arpa/
+```
+
+Without `webhook.url`, n8n shows webhook and OAuth callback URLs as `http://localhost:5678/`,
+which no external caller can reach. `N8N_PROXY_HOPS: "1"` makes n8n trust the gateway's
+`X-Forwarded-*` headers, so it logs real client IPs and sees the real protocol. n8n sets a
+`Secure` session cookie by default, so **log in over `https://`**. Over plain HTTP the browser
+drops the cookie and the login loops.
+
+### Storage: SQLite on Longhorn, single replica, `Recreate`
+
+```yaml
+n8n:
+  strategy:
+    type: Recreate
+  db:
+    type: sqlite
+  main:
+    persistence:
+      enabled: true
+      storageClass: longhorn
+      accessMode: ReadWriteOnce
+      size: 5Gi
+```
+
+Workflows, executions and credentials are all in `/home/node/.n8n/database.sqlite` on this PVC.
+The upstream default `RollingUpdate` (25% surge) would start a second pod during every rollout.
+That pod either hangs on the RWO Longhorn attach from another node, or opens the same SQLite file
+from two processes. `Recreate` stops the old pod first. The PVC carries upstream's
+`helm.sh/resource-policy: keep`, so deleting the Application does not delete the data.
+
+Moving to Postgres later means setting `db.type: postgresdb` plus an `externalPostgresql`
+block whose password comes from Vault. The data does not migrate by itself; use
+`n8n export:workflow` / `export:credentials` first.
+
+### Resources
+
+```yaml
+n8n:
+  main:
+    resources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits:   { cpu: 500m, memory: 1Gi }
+```
+
+These are first guesses that follow the 2× rule. There is no usage data yet, so resize them
+against real VictoriaMetrics numbers once n8n has run some workflows. Large binary payloads in
+memory (`binaryData.mode: default`) are the most likely cause of an OOM.
+
+### Metrics
+
+`serviceMonitor.enabled: false` for now. Enabling it is enough to get n8n scraped, because
+`victoria-metrics-operator` mirrors every `ServiceMonitor`. That needs the
+`monitoring.coreos.com` CRDs to exist on hub.

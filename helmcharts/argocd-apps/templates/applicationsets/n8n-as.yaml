@@ -40,6 +40,10 @@ spec:
       annotations:
         argocd.argoproj.io/managed: "true"
         argocd.argoproj.io/sync-wave: "3"
+        # StatefulSet volumeClaimTemplates gain apiVersion/kind/volumeMode/status on the API
+        # server; a client-side diff compares the list wholesale and never converges. The
+        # server-side diff (an SSA dry run) only reports what a sync would actually change.
+        argocd.argoproj.io/compare-options: ServerSideDiff=true
     spec:
       project: default
       source:

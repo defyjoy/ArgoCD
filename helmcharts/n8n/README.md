@@ -369,7 +369,16 @@ tokens in `local-n8n-task-runners-secret` with a random value on every render, a
 alone, every Argo CD sync would rewrite the token and restart n8n. `n8n-as.yaml` therefore
 ignores that Secret's `.data` and the `checksum/secret` annotation on the two workloads that
 carry it, the `local-n8n` StatefulSet and the `local-n8n-worker` Deployment. Add any new
-workload that gains the annotation, or it restarts on every sync. With
+workload that gains the annotation, or it restarts on every sync.
+
+**The Application uses server-side diff** (`argocd.argoproj.io/compare-options:
+ServerSideDiff=true` in `n8n-as.yaml`). With the default client-side diff, the main
+StatefulSet stayed OutOfSync after every successful sync. The API server adds `apiVersion`,
+`kind`, `volumeMode` and `status: {phase: Pending}` to each `volumeClaimTemplates` entry. That
+list has no merge key, so Argo CD compares it wholesale and it never matches the rendered
+template. A server-side diff is an SSA dry run, so it reports only what a sync would actually
+change. Checked on 2026-11-28: the only remaining difference was the already-ignored
+`checksum/secret`. With
 `RespectIgnoreDifferences=true`, the first-synced token stays in place. The token only
 authenticates the sidecar to its n8n container inside one pod. If the Secret is ever deleted,
 the next sync mints a new token and the pod picks it up on its next restart.

@@ -30,8 +30,6 @@ n8n:
 
   binaryData:
     mode: filesystem
-    availableModes:
-      - filesystem
 
   taskRunners:
     mode: external

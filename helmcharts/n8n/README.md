@@ -136,8 +136,6 @@ upgrade cannot change behaviour silently.
 n8n:
   binaryData:
     mode: filesystem
-    availableModes:
-      - filesystem
   taskRunners:
     mode: external
   main:
@@ -149,7 +147,7 @@ n8n:
 
 | Setting | Why |
 |---|---|
-| `binaryData.mode: filesystem` | In-memory (`default`) mode is being removed. Files go to n8n's default path `/home/node/.n8n/binaryData`, which is on the Longhorn PVC. They count against its 5Gi, and execution pruning cleans them up. |
+| `binaryData.mode: filesystem` | In-memory (`default`) mode is being removed. Files go to n8n's default path `/home/node/.n8n/binaryData`, which is on the Longhorn PVC. They count against its 5Gi, and execution pruning cleans them up. `availableModes` is deliberately left unset: it renders `N8N_AVAILABLE_BINARY_DATA_MODES`, which n8n 2.41 flags as deprecated and no longer needed. |
 | `taskRunners.mode: external` | `internal` mode is deprecated. The chart adds an `n8nio/runners` sidecar (same tag as n8n) that runs Code-node JS/Python in its own process, talking to the main container over localhost. |
 | `N8N_UNVERIFIED_PACKAGES_ENABLED: "true"` | The default is changing to `false`. `true` keeps the current behaviour of installing any community node from the UI. Set it to `"false"` to allow only verified packages. |
 | compression limits | The defaults are dropping to 256 MiB and 1000 zip entries. These keep today's values (2 GiB and 5000). |

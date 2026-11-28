@@ -14,7 +14,7 @@ httpRoute:
       sectionName: https
 
 externalSecrets:
-  vaultPath: alarmify/hub/n8n
+  vaultPath: hub/n8n
 
 n8n:
   main:

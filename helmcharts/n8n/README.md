@@ -32,7 +32,7 @@ n8n:
 
 ```yaml
 externalSecrets:
-  vaultPath: alarmify/hub/n8n
+  vaultPath: hub/n8n
 ```
 
 Left to itself, the upstream chart builds `N8N_ENCRYPTION_KEY` with Helm `lookup()` and falls
@@ -41,11 +41,15 @@ new key. `selfHeal` would then overwrite the Secret, and n8n could no longer dec
 credential. Setting `existingEncryptionKeySecret` stops the chart from rendering that Secret.
 The key is delivered by `templates/encryption-key-externalsecret.yaml` instead.
 
+The store's mount is `kv` (KV v2, OpenBao), so `vaultPath: hub/n8n` resolves to `kv/hub/n8n`.
+n8n is not an Alarmify component, so it sits under the generic `<cluster>/<app>` layout instead of
+`alarmify/<cluster>/...`.
+
 The pod mounts this Secret with `envFrom` and stays in `CreateContainerConfigError` until it
 exists. Seed the key once, before the first sync:
 
 ```bash
-vault kv put kv/alarmify/hub/n8n encryption-key="$(openssl rand -hex 32)"
+bao kv put kv/hub/n8n encryption-key="$(openssl rand -hex 32)"
 ```
 
 **Never rotate this value after workflows hold credentials.** Every saved credential is

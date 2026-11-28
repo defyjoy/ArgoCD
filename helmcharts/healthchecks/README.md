@@ -95,10 +95,38 @@ healthchecks:
     SECURE_PROXY_SSL_HEADER: HTTP_X_FORWARDED_PROTO,https
 ```
 
-The browser talks HTTPS to Cloudflare, and the pod receives plain HTTP from the gateway. Without
-this setting, Django treats every request as `http://` and rejects form POSTs (login included)
-on its CSRF Origin check. The setting depends on `X-Forwarded-Proto: https` surviving the
-gateway. If login fails with "CSRF verification failed", check that header first.
+The browser talks HTTPS to Cloudflare, and the pod receives plain HTTP from the gateway. Django
+compares the browser's `Origin` (`https://...`) with the scheme it thinks the request used. When
+those differ, it rejects every form POST, login included, with "CSRF verification failed".
+
+`SECURE_PROXY_SSL_HEADER` alone is not enough on hub. The Cilium Gateway's Envoy acts as the edge
+proxy and rewrites `X-Forwarded-Proto` to the scheme of its own connection, which is `http` from
+cloudflared. The first deploy hit exactly this: every `POST /accounts/login/` returned 403.
+
+The fix that does not depend on any header is to trust the public origin. Healthchecks imports
+`hc/local_settings.py` when it exists, so the chart mounts one from the ConfigMap
+`healthchecks-local-settings` (`templates/local-settings-configmap.yaml`):
+
+```python
+CSRF_TRUSTED_ORIGINS = [os.environ["SITE_ROOT"].removesuffix("/")]
+```
+
+```yaml
+healthchecks:
+  additionalVolumes:
+    - name: local-settings
+      configMap:
+        name: healthchecks-local-settings
+  additionalVolumeMounts:
+    - name: local-settings
+      mountPath: /opt/healthchecks/hc/local_settings.py
+      subPath: local_settings.py
+      readOnly: true
+```
+
+It reads `SITE_ROOT`, so the trusted origin follows the per-cluster hostname. A `subPath` mount
+does not pick up ConfigMap edits, so after changing the file run
+`kubectl -n healthchecks rollout restart deploy/healthchecks`.
 
 ### SECRET_KEY comes from Vault
 

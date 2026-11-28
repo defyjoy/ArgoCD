@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: healthchecks-local-settings
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: healthchecks
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  local_settings.py: |
+    import os
+
+    CSRF_TRUSTED_ORIGINS = [os.environ["SITE_ROOT"].removesuffix("/")]

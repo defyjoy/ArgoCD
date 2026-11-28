@@ -69,6 +69,17 @@ healthchecks:
       accessMode: ReadWriteOnce
       size: 1Gi
 
+  additionalVolumes:
+    - name: local-settings
+      configMap:
+        name: healthchecks-local-settings
+
+  additionalVolumeMounts:
+    - name: local-settings
+      mountPath: /opt/healthchecks/hc/local_settings.py
+      subPath: local_settings.py
+      readOnly: true
+
   resources:
     requests:
       cpu: 100m

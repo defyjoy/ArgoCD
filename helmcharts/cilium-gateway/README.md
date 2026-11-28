@@ -34,7 +34,8 @@ gateway:
       tls:
         mode: Terminate
         certificateRefs:
-          - kind: Secret
+          - group: ""
+            kind: Secret
             name: home-arpa-tls
 ```
 
@@ -43,6 +44,12 @@ Certificate, and the literal `certificateRefs.name` in `envListeners`) — keep 
 when touching either. The Secret lives in the Gateway's own namespace specifically so no
 `ReferenceGrant` is needed (`certificateRefs` without an explicit `namespace` defaults to the
 Gateway's).
+
+`group: ""` is spelled out on purpose. The API server defaults it on every `certificateRefs`
+entry, so leaving it out made the live Gateway differ from the render. `local-cilium-gateway`
+and `wion-hub-cilium-gateway`, the two clusters with an `https` listener, sat permanently
+`OutOfSync` on their Gateway. `stayozo-hub` has no `https` listener and was unaffected. The
+same applies to any future overlay that adds `certificateRefs`.
 
 ### TLS on wion-hub
 

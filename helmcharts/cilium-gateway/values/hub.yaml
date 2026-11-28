@@ -23,5 +23,6 @@ gateway:
       tls:
         mode: Terminate
         certificateRefs:
-          - kind: Secret
+          - group: ""
+            kind: Secret
             name: home-arpa-tls

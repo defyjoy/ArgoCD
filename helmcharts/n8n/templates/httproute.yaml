@@ -18,6 +18,10 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: main
     app.kubernetes.io/managed-by: {{ .Release.Service }}
+  {{- with .Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   hostnames:
     {{- required "httpRoute.hostnames must be set in values/<environment>.yaml" .Values.httpRoute.hostnames | toYaml | nindent 4 }}

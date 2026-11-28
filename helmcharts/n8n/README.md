@@ -9,7 +9,7 @@ Fair-code workflow automation. Wrapper around the upstream
   (ApplicationSet: `helmcharts/argocd-apps/templates/applicationsets/n8n-as.yaml`).
 - **Namespace:** `n8n`, PodSecurity `restricted`. The upstream chart already ships pod- and
   container-level `securityContext` that satisfy it.
-- **URL:** `https://n8n.home.arpa` (also answers on plain `http://`).
+- **URL:** `https://n8n.workquark.org`, public, through hub's Cloudflare Tunnel.
 
 Upstream values nest under the `n8n:` key. Wrapper-owned values (`domain`, `httpRoute`,
 `externalSecrets`) live at the top level. The upstream schema rejects unknown keys, so there is
@@ -56,50 +56,87 @@ bao kv put kv/hub/n8n encryption-key="$(openssl rand -hex 32)"
 encrypted with it. n8n also writes the key into `/home/node/.n8n/config` on the PVC and refuses
 to start if the env value doesn't match it.
 
-### HTTPRoute
+### Public exposure: Cloudflare Tunnel → cilium-gateway → n8n
+
+The request path is the same as `harbor.workquark.org`'s:
+
+```
+browser ─TLS─▶ Cloudflare edge ─tunnel c935e6a5-…─▶ cloudflared pods (ns cloudflared)
+        ─HTTP:80─▶ cilium-gateway-cilium-gateway Service ─HTTPRoute n8n─▶ local-n8n:5678
+```
+
+Three pieces have to agree. All three live in `values/hub.yaml` files:
 
 ```yaml
 httpRoute:
+  annotations:
+    external-dns.alpha.kubernetes.io/class: cloudflare
+    external-dns.alpha.kubernetes.io/hostname: n8n.workquark.org
   hostnames:
-    - n8n.home.arpa
+    - n8n.workquark.org
   parentRefs:
     - { name: cilium-gateway, namespace: cilium-gateway, sectionName: http }
-    - { name: cilium-gateway, namespace: cilium-gateway, sectionName: https }
 ```
+
+```yaml
+cloudflared:
+  ingress:
+    - hostname: n8n.workquark.org
+      service: http://cilium-gateway-cilium-gateway.cilium-gateway.svc.cluster.local:80
+    - service: http_status:404
+```
+
+1. **DNS.** external-dns only handles routes that carry
+   `external-dns.alpha.kubernetes.io/class: cloudflare` (its `annotationFilter`). It takes the
+   record target from the Gateway's `external-dns.alpha.kubernetes.io/target` annotation, which
+   `helmcharts/cilium-gateway/values/hub.yaml` sets to `c935e6a5-….cfargotunnel.com`. The result
+   is a proxied CNAME for `n8n.workquark.org`. No `DNSEndpoint` is needed; that path is only for
+   hostnames with no HTTPRoute, like `vault`.
+2. **Tunnel ingress.** `helmcharts/cloudflared/values/hub.yaml` must list the hostname, because
+   its rules are first-match and end in `http_status:404`. Without the rule, DNS resolves but
+   every request is a Cloudflare-side 404. The rule targets the Gateway Service, not n8n's
+   Service, so the HTTPRoute still decides the backend.
+3. **Route.** The route attaches to the plaintext `http` listener only. TLS is terminated at
+   Cloudflare, and cloudflared talks plain HTTP to the gateway. The `https` listener carries the
+   self-signed `*.home.arpa` certificate and is irrelevant here.
+
+> ⚠️ **Second connector.** `helmcharts/cloudflared/README.md` documents a cloudflared process
+> on the `pve01` CT registered against the same tunnel ID, with its own local `config.yml`.
+> If it is connected, it needs the same `n8n.workquark.org` rule by hand. Otherwise, requests
+> Cloudflare routes to it return 404 intermittently while every pod looks healthy.
 
 The upstream chart only knows `Ingress`, so the route is a wrapper template
 (`templates/httproute.yaml`) that points at the chart's Service on port 5678. The template
 recomputes the upstream `n8n.fullname` logic: when the release name already contains `n8n`
 (it is `local-n8n` on hub), the Service is just the release name, not `<release>-n8n`. The first
-version hard-coded `<release>-n8n`, and the route failed with `BackendNotFound` on both listeners. The base
+version hard-coded `<release>-n8n`, and the route failed with `BackendNotFound`. The base
 `hostnames: []` is deliberately empty and the template `required`s it, so a missing overlay
-fails loudly instead of creating a route that matches nothing. The hostname and both listeners
-live in `values/hub.yaml`. Hub's `https` listener terminates the self-signed `*.home.arpa`
-certificate from `helmcharts/cilium-gateway`. `backendRefs` spells out `group`, `kind` and
-`weight` so that the API server's defaults don't show up as Argo CD drift.
+fails loudly instead of creating a route that matches nothing. `backendRefs` spells out `group`,
+`kind` and `weight` so that the API server's defaults don't show up as Argo CD drift.
 
-Name resolution: in-cluster, `n8n.home.arpa` is pinned to the gateway's address `192.168.7.10`
-in `helmcharts/argocd/templates/kube-system/core-dns-cofigmap.yaml`. LAN clients need the same
-record on the LAN resolver (`192.168.1.100`).
+The instance used to be served on `n8n.home.arpa` (LAN only, via a CoreDNS pin to
+`192.168.7.10`). That hostname and its CoreDNS record were removed when it moved to
+`workquark.org`, so n8n has exactly one base URL.
 
 ### Public URLs
 
 ```yaml
 n8n:
   main:
-    editorBaseUrl: https://n8n.home.arpa
+    editorBaseUrl: https://n8n.workquark.org
     extraEnvVars:
       N8N_PROXY_HOPS: "1"
-      N8N_WEBHOOK_URL: https://n8n.home.arpa/
+      N8N_WEBHOOK_URL: https://n8n.workquark.org/
 ```
 
 Without a webhook base URL, n8n shows webhook and OAuth callback URLs as
 `http://localhost:5678/`, which no external caller can reach. It is set as `N8N_WEBHOOK_URL`
 through `extraEnvVars`, **not** the chart's `webhook.url`, which renders the deprecated
-`WEBHOOK_URL`. `N8N_WEBHOOK_URL` covers both test and production webhooks. `N8N_PROXY_HOPS: "1"` makes n8n trust the gateway's
-`X-Forwarded-*` headers, so it logs real client IPs and sees the real protocol. n8n sets a
-`Secure` session cookie by default, so **log in over `https://`**. Over plain HTTP the browser
-drops the cookie and the login loops.
+`WEBHOOK_URL`. `N8N_WEBHOOK_URL` covers both test and production webhooks, and is what third-party
+services get as callback URLs. These must match the public hostname. `N8N_PROXY_HOPS: "1"`
+makes n8n trust the `X-Forwarded-*` headers from the proxy in front of it. Cloudflare redirects
+nothing by itself, so always use `https://`. n8n's session cookie is `Secure`, and over plain
+HTTP the login loops.
 
 ### Storage: SQLite on Longhorn, single replica, `Recreate`
 

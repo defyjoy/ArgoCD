@@ -2,5 +2,8 @@ dependencies:
 - name: n8n
   repository: https://community-charts.github.io/helm-charts
   version: 1.24.43
-digest: sha256:98a425254a3b2853119a4b368abf0e71fd1482d1a8ab7aedd97f0d31ccfcde0b
-generated: "2026-11-28T09:53:49.525777509+05:30"
+- name: valkey
+  repository: https://valkey.io/valkey-helm/
+  version: 1.0.0
+digest: sha256:5be2cb1b77c2364db21b6210b0bc4cdd99366d5dd36e286c7da4ce1308d9099f
+generated: "2026-11-28T17:21:20.381856045+05:30"

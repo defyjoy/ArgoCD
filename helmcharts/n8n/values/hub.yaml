@@ -19,3 +19,9 @@ n8n:
     editorBaseUrl: https://n8n.workquark.org
     extraEnvVars:
       N8N_WEBHOOK_URL: https://n8n.workquark.org/
+  worker:
+    extraEnvVars:
+      N8N_WEBHOOK_URL: https://n8n.workquark.org/
+  webhook:
+    extraEnvVars:
+      N8N_WEBHOOK_URL: https://n8n.workquark.org/

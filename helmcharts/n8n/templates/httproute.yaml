@@ -28,6 +28,20 @@ spec:
   parentRefs:
     {{- toYaml .Values.httpRoute.parentRefs | nindent 4 }}
   rules:
+    {{- if eq .Values.n8n.webhook.mode "queue" }}
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ printf "%s-webhook" ($svcName | trunc 63 | trimSuffix "-") | trunc 63 | trimSuffix "-" | quote }}
+          port: {{ .Values.n8n.service.port | default 5678 }}
+          weight: 1
+      matches:
+        {{- range .Values.httpRoute.webhookPaths }}
+        - path:
+            type: PathPrefix
+            value: {{ . }}
+        {{- end }}
+    {{- end }}
     - backendRefs:
         - group: ""
           kind: Service

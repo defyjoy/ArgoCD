@@ -17,6 +17,31 @@ httpRoute:
     - /form-waiting
     - /mcp
 
+valkey:
+  auth:
+    enabled: true
+    usersExistingSecret: n8n-db-credentials
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: redis-password
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  initResources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 20m
+      memory: 32Mi
+
 externalSecrets:
   enabled: true
   secretStore: vault-secretstore
@@ -53,27 +78,11 @@ n8n:
     existingSecretPasswordKey: postgres-password
 
   redis:
-    enabled: true
-    architecture: standalone
-    image:
-      repository: bitnamilegacy/redis
-      tag: 8.2.1-debian-12-r0
-    auth:
-      enabled: true
-      existingSecret: n8n-db-credentials
-      existingSecretPasswordKey: redis-password
-    master:
-      persistence:
-        enabled: false
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 100m
-          memory: 128Mi
+    enabled: false
 
   externalRedis:
+    host: local-n8n-valkey
+    port: 6379
     existingSecret: n8n-db-credentials
     existingPasswordKey: redis-password
 

@@ -9,3 +9,6 @@ dependencies:
   - name: n8n
     version: "1.24.43"
     repository: https://community-charts.github.io/helm-charts
+  - name: valkey
+    version: "1.0.0"
+    repository: https://valkey.io/valkey-helm/

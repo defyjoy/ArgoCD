@@ -11,10 +11,12 @@ Fair-code workflow automation. Wrapper around the upstream
   container-level `securityContext` that satisfy it.
 - **URL:** `https://n8n.workquark.org`, public, through hub's Cloudflare Tunnel.
 - **Topology:** queue mode. One main pod (editor, triggers), two workers (run executions),
-  two webhook pods (production webhooks and forms), a bundled Redis for the job queue, and the
+  two webhook pods (production webhooks and forms), Valkey for the job queue, and the
   shared Patroni Postgres on Proxmox (`192.168.1.120`, see `proxmox-talos/docs/postgresql/`).
 
-Upstream values nest under the `n8n:` key. Wrapper-owned values (`domain`, `httpRoute`,
+Upstream values nest under the `n8n:` key, and the
+[valkey-helm](https://github.com/valkey-io/valkey-helm) chart's (`1.0.0`, image
+`valkey/valkey:9.1.3`) under `valkey:`. Wrapper-owned values (`domain`, `httpRoute`,
 `externalSecrets`) live at the top level. The upstream schema rejects unknown keys, so there is
 no `n8n.enabled` toggle and the dependency has no `condition:`.
 
@@ -59,7 +61,7 @@ bao kv put kv/hub/n8n encryption-key="$(openssl rand -hex 32)"
 encrypted with it. n8n also writes the key into `/home/node/.n8n/config` on the PVC and refuses
 to start if the env value doesn't match it.
 
-### Database and Redis connection details come from Vault
+### Database and Valkey connection details come from Vault
 
 ```yaml
 externalSecrets:
@@ -89,7 +91,7 @@ one named property per entry (`spec.data`, never `dataFrom`):
 | Secret | Keys | Consumed as |
 |---|---|---|
 | `n8n-db-env` | `DB_POSTGRESDB_HOST`, `DB_POSTGRESDB_PORT`, `DB_POSTGRESDB_DATABASE` ← `postgres-host`, `postgres-port`, `postgres-database` | `envFrom` on main, worker and webhook |
-| `n8n-db-credentials` | `postgres-password`, `redis-password` | the chart's `existingSecret` refs, and Redis's own `auth.existingSecret` |
+| `n8n-db-credentials` | `postgres-password`, `redis-password` | n8n's `existingSecret` refs, and Valkey's `auth.usersExistingSecret` |
 
 The connection target lives in Vault, not in a values file, so the chart values are deliberately
 empty or `0`. The upstream chart **always** writes `DB_POSTGRESDB_HOST`/`PORT`/`DATABASE` into
@@ -238,7 +240,7 @@ makes n8n trust the `X-Forwarded-*` headers from the proxy in front of it. Cloud
 nothing by itself, so always use `https://`. n8n's session cookie is `Secure`, and over plain
 HTTP the login loops.
 
-### Queue mode: Postgres, Redis, workers and webhook pods
+### Queue mode: Postgres, Valkey, workers and webhook pods
 
 ```yaml
 n8n:
@@ -250,14 +252,12 @@ n8n:
   db:
     type: postgresdb
   redis:
-    enabled: true
-    architecture: standalone
-    image:
-      repository: bitnamilegacy/redis
-      tag: 8.2.1-debian-12-r0
-    master:
-      persistence:
-        enabled: false
+    enabled: false
+  externalRedis:
+    host: local-n8n-valkey
+    port: 6379
+    existingSecret: n8n-db-credentials
+    existingPasswordKey: redis-password
   main:
     forceToUseStatefulset: true
     persistence:
@@ -278,7 +278,7 @@ n8n:
 n8n used to run as one pod on SQLite, which cannot scale: the database file sat on an RWO
 Longhorn PVC, and a second pod would either hang on the attach or open the same SQLite file from
 two processes. Two copies of the *main* process are an Enterprise feature (multi-main), so the
-free way to scale is queue mode: main enqueues executions in Redis, and workers run them.
+free way to scale is queue mode: main enqueues executions in Valkey, and workers run them.
 
 **Rollouts start new pods before removing old ones, except for main.** The upstream chart has a
 single `strategy` shared by every Deployment. Workers and webhook pods are stateless and safe to
@@ -294,11 +294,42 @@ Main's 1Gi volume (`node-modules-local-n8n-0`) only holds `/home/node/.n8n`: the
 file, event logs, and community nodes installed from the UI. Workflows, credentials, executions
 and binary data are all in Postgres.
 
-**Redis is the queue, not a store.** Persistence is off: a Redis restart drops jobs that are
-queued or running at that moment. Their executions stay in Postgres and show as failed or crashed.
-The image is pinned because the n8n chart only overrides the repository and leaves the subchart
-on `latest`. `bitnamilegacy/redis` was frozen in August 2025 and receives no security updates, so
-replacing it with an external Valkey (`externalRedis.host`) is an open follow-up.
+### Valkey is the queue, not a store
+
+```yaml
+valkey:
+  auth:
+    enabled: true
+    usersExistingSecret: n8n-db-credentials
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: redis-password
+  persistence:
+    enabled: false
+```
+
+The queue runs on the upstream `valkey-helm` chart, a second dependency of this wrapper, and
+not on the n8n chart's bundled Bitnami Redis. That subchart only ships `bitnamilegacy/redis`,
+frozen in August 2025 with no security updates, and it renders the image as `:latest`.
+`n8n.redis.enabled: false` turns it off, and `externalRedis.host` points n8n at the Valkey
+Service. Valkey speaks the Redis protocol, so n8n's Bull queue needs nothing else.
+
+Auth is on because a passwordless Valkey would accept any pod in the cluster. Valkey's chart
+warns that with ACLs enabled, the `default` user **must** be defined, or clients connect without
+credentials. n8n connects as `default` (it sends no username), so that user gets full
+permissions and its password is the `redis-password` key of `n8n-db-credentials`. The init
+script reads it from the mounted Secret file, so the password never appears in the pod spec.
+
+Persistence is off: a Valkey restart drops jobs that are queued or running at that moment.
+Their executions stay in Postgres and show as failed or crashed. Valkey stays on the chart's
+default `Recreate` strategy, the exception to new-before-old. With no shared storage, a surged
+second Valkey would be a separate empty queue behind the same Service, and n8n would split
+jobs between the two. For a queue that survives pod loss, the chart offers
+`replica.enabled` with Sentinel (Valkey 9+). That is not worth three extra pods here.
+
+The chart also renders a `helm.sh/hook: test` Pod. Argo CD treats any `helm.sh/hook` object as
+a hook and has no mapping for `test`, so it is never applied.
 
 The MCP webhook Deployment is on by default upstream. It is disabled because nothing here uses
 MCP triggers, and it would need the same env and Secret wiring as the other roles.
@@ -348,7 +379,7 @@ n8n:
 ```
 
 By default n8n writes execution data only when a run finishes. With this on, it saves after
-every node, so an execution interrupted by a crash, a worker restart or a Redis restart still
+every node, so an execution interrupted by a crash, a worker restart or a Valkey restart still
 shows how far it got and each node's output. The setting matters on workers, which run the
 executions. It is set on every role (see *Public URLs*). The cost is one Postgres write per
 node per execution, which is negligible at this workload.
@@ -373,11 +404,13 @@ n8n:
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits:   { cpu: 200m, memory: 512Mi }
-  redis:
-    master:
-      resources:
-        requests: { cpu: 50m, memory: 64Mi }
-        limits:   { cpu: 100m, memory: 128Mi }
+valkey:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 100m, memory: 128Mi }
+  initResources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits:   { cpu: 20m, memory: 32Mi }
 ```
 
 Workers get main's old budget because they now do the work. Webhook pods only receive requests

@@ -198,6 +198,20 @@ ignores that Secret's `.data` and the Deployment's `checksum/secret` annotation.
 authenticates the sidecar to the main container inside one pod. If the Secret is ever deleted,
 the next sync mints a new token and the pod picks it up on its next restart.
 
+### Execution progress is saved after every node
+
+```yaml
+n8n:
+  main:
+    extraEnvVars:
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "true"
+```
+
+By default n8n writes execution data only when a run finishes. With this on, it saves after
+every node, so an execution interrupted by a crash or a pod restart (the `Recreate` strategy
+kills the old pod during every rollout) still shows how far it got and each node's output.
+The cost is one SQLite write per node per execution, which is negligible at this workload.
+
 ### Resources
 
 ```yaml

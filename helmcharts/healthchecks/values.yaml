@@ -1,0 +1,78 @@
+httpRoute:
+  enabled: true
+  annotations: {}
+  hostnames: []
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: cilium-gateway
+      namespace: cilium-gateway
+      sectionName: http
+
+externalSecrets:
+  enabled: true
+  secretStore: vault-secretstore
+  vaultPath: ""
+  targetName: healthchecks-env
+
+healthchecks:
+  fullnameOverride: healthchecks
+
+  image:
+    repository: healthchecks/healthchecks
+    tag: v5.0.3
+    pullPolicy: IfNotPresent
+
+  strategy:
+    type: Recreate
+
+  service:
+    port:
+      port: 8000
+      name: http
+
+  env:
+    REGENERATE_SETTINGS: null
+    SUPERUSER_EMAIL: null
+    SUPERUSER_PASSWORD: null
+    SITE_ROOT: null
+    SITE_NAME: Healthchecks
+    DEBUG: "False"
+    REGISTRATION_OPEN: "False"
+    DB: sqlite
+    DB_NAME: /data/hc.sqlite
+    SECURE_PROXY_SSL_HEADER: HTTP_X_FORWARDED_PROTO,https
+
+  envFrom:
+    - secretRef:
+        name: healthchecks-env
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  persistence:
+    data:
+      enabled: true
+      mountPath: /data
+      storageClass: longhorn
+      accessMode: ReadWriteOnce
+      size: 1Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 200m
+      memory: 512Mi

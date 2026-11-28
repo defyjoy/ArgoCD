@@ -1,0 +1,13 @@
+httpRoute:
+  annotations:
+    external-dns.alpha.kubernetes.io/class: cloudflare
+    external-dns.alpha.kubernetes.io/hostname: healthchecks.workquark.org
+  hostnames:
+    - healthchecks.workquark.org
+
+externalSecrets:
+  vaultPath: hub/healthchecks
+
+healthchecks:
+  env:
+    SITE_ROOT: https://healthchecks.workquark.org

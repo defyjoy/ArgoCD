@@ -1,0 +1,6 @@
+dependencies:
+- name: healthchecks
+  repository: https://k8s-at-home.com/charts/
+  version: 1.0.1
+digest: sha256:0bd0200ee7321eb0dbe7a579811057a17a34ce51271d99e5708ebacafe84f840
+generated: "2026-11-28T23:43:27.78675051+05:30"

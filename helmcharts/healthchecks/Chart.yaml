@@ -1,0 +1,11 @@
+apiVersion: v2
+name: healthchecks
+description: A Helm chart for Healthchecks - cron job and scheduled task monitoring
+type: application
+version: 0.1.0
+appVersion: "v5.0.3"
+
+dependencies:
+  - name: healthchecks
+    version: "1.0.1"
+    repository: https://k8s-at-home.com/charts/

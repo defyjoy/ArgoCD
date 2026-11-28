@@ -1,0 +1,81 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: healthchecks
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: healthchecks
+    app.kubernetes.io/instance: healthchecks
+    app.kubernetes.io/component: applicationset
+    app.kubernetes.io/part-of: argocd-apps
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    argocd.argoproj.io/managed: "true"
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  generators:
+    # Hub only. "hub" picks helmcharts/healthchecks/values/hub.yaml (hostname, Vault path, SITE_ROOT).
+    - clusters:
+        selector:
+          matchLabels:
+            healthchecks: "true"
+        values:
+          environment: "hub"
+  syncPolicy:
+    applicationsSync: sync
+    preserveResourcesOnDeletion: false
+
+  template:
+    metadata:
+      name: {{ `"{{name}}-healthchecks"` }}
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: healthchecks
+        app.kubernetes.io/instance: healthchecks
+        app.kubernetes.io/component: application
+        app.kubernetes.io/part-of: argocd-apps
+        app.kubernetes.io/managed-by: Helm
+        cluster: {{ `"{{name}}"` }}
+        environment: {{ `"{{values.environment}}"` }}
+      annotations:
+        argocd.argoproj.io/managed: "true"
+        argocd.argoproj.io/sync-wave: "3"
+    spec:
+      project: default
+      source:
+        repoURL: git@github.com:defyjoy/ArgoCD.git
+        targetRevision: HEAD
+        path: helmcharts/healthchecks
+        helm:
+          valueFiles:
+            - values.yaml
+            - {{ `"values/{{values.environment}}.yaml"` }}
+      destination:
+        server: {{ `"{{server}}"` }}
+        namespace: healthchecks
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+          - PruneLast=true
+          - PrunePropagationPolicy=foreground
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+        managedNamespaceMetadata:
+          annotations:
+            argocd.argoproj.io/managed: "true"
+          labels:
+            name: "healthchecks"
+            app.kubernetes.io/name: "healthchecks"
+            pod-security.kubernetes.io/audit: "restricted"
+            pod-security.kubernetes.io/enforce: "restricted"
+            pod-security.kubernetes.io/warn: "restricted"
+      revisionHistoryLimit: 3

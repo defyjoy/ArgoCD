@@ -125,6 +125,8 @@ n8n:
       N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
       DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
       N8N_DEFAULT_BINARY_DATA_MODE: database
+      # n8n 2.x excludes Execute Command by default; the AI video workflow needs it.
+      NODES_EXCLUDE: '["n8n-nodes-base.localFileTrigger"]'
 
   worker:
     mode: queue
@@ -133,9 +135,10 @@ n8n:
       requests:
         cpu: 250m
         memory: 512Mi
+      # ffmpeg (frame extraction + final encode) runs inside the worker container.
       limits:
-        cpu: 500m
-        memory: 1Gi
+        cpu: "1"
+        memory: 2Gi
     extraSecretNamesForEnvFrom:
       - n8n-db-env
     extraEnvVars:
@@ -146,6 +149,27 @@ n8n:
       N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
       DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
       N8N_DEFAULT_BINARY_DATA_MODE: database
+      NODES_EXCLUDE: '["n8n-nodes-base.localFileTrigger"]'
+      # Static ffmpeg/ffprobe from the image volume below, first on PATH.
+      PATH: /opt/ffmpeg:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    # The n8n image is a hardened image (read-only root FS, no apk), so ffmpeg is mounted as a
+    # Kubernetes image volume (KEP-4639, on by default in 1.35 with containerd 2.x).
+    volumes:
+      - name: ffmpeg
+        image:
+          reference: mwader/static-ffmpeg:7.1.1
+          pullPolicy: IfNotPresent
+      # Scratch space for clips/frames. /home/node/.n8n-files is n8n 2.x's default
+      # N8N_RESTRICT_FILE_ACCESS_TO, so the Read/Write Files node can use it.
+      - name: n8n-files
+        emptyDir:
+          sizeLimit: 5Gi
+    volumeMounts:
+      - name: ffmpeg
+        mountPath: /opt/ffmpeg
+        readOnly: true
+      - name: n8n-files
+        mountPath: /home/node/.n8n-files
 
   webhook:
     mode: queue
@@ -187,6 +211,7 @@ n8n:
       N8N_COMPRESSION_NODE_MAX_ZIP_ENTRIES: "5000"
       DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED: "false"
       N8N_DEFAULT_BINARY_DATA_MODE: database
+      NODES_EXCLUDE: '["n8n-nodes-base.localFileTrigger"]'
 
   serviceMonitor:
     enabled: false

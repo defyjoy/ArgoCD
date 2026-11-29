@@ -1,6 +1,6 @@
 dependencies:
 - name: cilium
   repository: https://helm.cilium.io
-  version: 1.20.2
-digest: sha256:e801492f2bb641e56cefc760798deb270c97ec68352b731f2d2926de4a3061e4
-generated: "2026-09-27T19:38:06.2621+05:30"
+  version: 1.20.5
+digest: sha256:8af3719a1d66fe1784fa6552a1ac892d16978788016c45f4b804aef865d681d7
+generated: "2026-11-29T18:41:59.850769048Z"

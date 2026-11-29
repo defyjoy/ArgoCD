@@ -25,6 +25,6 @@ appVersion: "0.21.0"
 
 dependencies:
   - name: external-dns
-    version: 1.21.1
+    version: 1.24.0
     repository: https://kubernetes-sigs.github.io/external-dns/
     condition: enabled

@@ -47,9 +47,9 @@ Gateway's).
 
 `group: ""` is spelled out on purpose. The API server defaults it on every `certificateRefs`
 entry, so leaving it out made the live Gateway differ from the render. `local-cilium-gateway`
-and `wion-hub-cilium-gateway`, the two clusters with an `https` listener, sat permanently
-`OutOfSync` on their Gateway. `stayozo-hub` has no `https` listener and was unaffected. The
-same applies to any future overlay that adds `certificateRefs`.
+and `wion-hub-cilium-gateway`, the clusters with an `https` listener at the time, sat permanently
+`OutOfSync` on their Gateway. The same applies to any overlay that adds `certificateRefs`,
+including `stayozo-hub`'s.
 
 ### TLS on wion-hub
 
@@ -76,6 +76,17 @@ purely "stop the TLS handshake from timing out," not a trusted chain. Swap it fo
 issuer once that's deployed: flip `gateway.tls.enabled` off (or repoint `issuerRef` at the real
 `ClusterIssuer`) and re-render; `envListeners`' `certificateRefs` name doesn't need to change if
 the new issuer still targets the same Secret name.
+
+### TLS on stayozo-hub
+
+`values/stayozo-hub.yaml` carries the same `tls` block and `https` listener as wion-hub, for the
+same reason. Without them `https://stayozo.argocd.home.arpa` timed out: Argo CD builds its own URL
+as `https://<global.domain>`, so its links and browsers' HTTPS upgrades landed on a port with no
+listener, while plain HTTP worked.
+
+cert-manager on stayozo-hub comes from the remote Argo CD's own repo (`Stayozo/ArgoCD`), not hub.
+Until it runs, `stayozo-hub-cilium-gateway` fails to sync on the missing `Issuer`/`Certificate`
+CRDs and the live Gateway keeps serving `http` only.
 
 ### wion-hub: HTTP only, pinned address
 

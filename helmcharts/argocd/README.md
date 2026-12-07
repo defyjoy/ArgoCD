@@ -1031,8 +1031,10 @@ inClusterSecret:
 ```
 
 wion-hub has its own `cilium-gateway`, so its overlay re-enables the HTTPRoute on the `http`
-listener only (there is no `https` one there) as `http://wion.argocd.home.arpa`, resolved by
-hub's CoreDNS to the gateway's pinned `192.168.9.10`:
+and `https` listeners as `wion.argocd.home.arpa`, resolved by hub's CoreDNS to the gateway's
+pinned `192.168.9.10`. `values/stayozo-hub.yaml` does the same for `stayozo.argocd.home.arpa` on
+`192.168.11.10`; both gateways' `https` listener uses a self-signed certificate (see
+`helmcharts/cilium-gateway/README.md`):
 
 ```yaml
 argo-cd:

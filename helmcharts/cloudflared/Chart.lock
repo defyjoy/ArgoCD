@@ -1,6 +1,6 @@
 dependencies:
 - name: cloudflared
   repository: https://community-charts.github.io/helm-charts
-  version: 2.2.18
-digest: sha256:63e08706ac445540dbeb5bcb64aceae7a62d3d65b410cde169bf6fa0631dee53
-generated: "2026-10-03T10:18:16.571912+05:30"
+  version: 2.2.20
+digest: sha256:b3bb8b259895b2ee396775bb3d728db135d26095ca2165e4b00406c842f33f20
+generated: "2026-12-05T11:23:35.926115405Z"
